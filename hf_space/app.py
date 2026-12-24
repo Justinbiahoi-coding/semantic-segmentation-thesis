@@ -1,11 +1,8 @@
 """Web demo Gradio cho 3 model phân đoạn ngữ nghĩa (thesis B3).
 Deploy trên Hugging Face Spaces (Gradio SDK, hardware ZeroGPU).
-Tab 3 (SAM + CLIP): SAM tự nó không gán được tên lớp (instance segmentation thuần),
-nên ghép thêm CLIP làm classifier zero-shot cho từng vùng SAM tách ra -> gần giống "Grounded SAM".
+Tab 3 dùng SAM3 (Meta, 11/2025) - model mới hỗ trợ segmentation trực tiếp theo text
+concept prompt (vd "person", "bicycle"), không cần ghép thêm classifier như SAM1/SAM2.
 """
-import os
-import urllib.request
-
 import spaces  # ZeroGPU: phải import trước torch
 import torch
 import torch.nn.functional as F
@@ -13,8 +10,7 @@ import numpy as np
 import gradio as gr
 from PIL import Image
 from torchvision.models.segmentation import deeplabv3_resnet50, DeepLabV3_ResNet50_Weights
-from transformers import SegformerImageProcessor, SegformerForSemanticSegmentation, CLIPModel, CLIPProcessor
-from segment_anything import sam_model_registry, SamAutomaticMaskGenerator
+from transformers import SegformerImageProcessor, SegformerForSemanticSegmentation, Sam3Model, Sam3Processor
 
 # Chặn decompression bomb: app public trên internet, ảnh upload có thể giả mạo
 # kích thước giải nén cực lớn để làm tràn RAM. Giới hạn số pixel tối đa khi mở ảnh.
@@ -53,36 +49,20 @@ def run_segformer(img):
     lo = F.interpolate(lo, img.size[::-1], mode="bilinear")
     return lo.argmax(1)[0].cpu().numpy()
 
-# --- SAM (tách vùng, không biết tên lớp) + CLIP (gán nhãn zero-shot) ---
-SAM_CKPT = "sam_vit_b.pth"
-if not os.path.exists(SAM_CKPT):
-    urllib.request.urlretrieve(
-        "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth", SAM_CKPT)
-sam = sam_model_registry["vit_b"](checkpoint=SAM_CKPT).to(dev)
-mask_gen = SamAutomaticMaskGenerator(sam, points_per_side=16)
+# --- SAM3: segmentation theo text concept prompt, không cần classifier riêng ---
+SAM3_NAME = "facebook/sam3"
+sam3_model = Sam3Model.from_pretrained(SAM3_NAME).to(dev)
+sam3_proc = Sam3Processor.from_pretrained(SAM3_NAME)
 
-CLIP_NAME = "openai/clip-vit-base-patch32"
-clip_proc = CLIPProcessor.from_pretrained(CLIP_NAME)
-clip_model = CLIPModel.from_pretrained(CLIP_NAME).to(dev)
-
-# Nhãn tiếng Anh để CLIP phân loại (CLIP được train chủ yếu trên text tiếng Anh).
-CLIP_LABELS = ["background", "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat",
-               "chair", "cow", "dining table", "dog", "horse", "motorbike", "person", "potted plant",
-               "sheep", "sofa", "train", "tv monitor"]
-MAX_MASKS = 12       # chỉ phân loại N vùng lớn nhất -> demo nhanh hơn
-MIN_CONF = 0.3        # bỏ qua vùng CLIP không chắc chắn
-
-@torch.no_grad()
-def classify_crop(crop):
-    inputs = clip_proc(text=[f"a photo of a {c}" for c in CLIP_LABELS],
-                        images=crop, return_tensors="pt", padding=True).to(dev)
-    probs = clip_model(**inputs).logits_per_image.softmax(dim=1)[0]
-    idx = probs.argmax().item()
-    return CLIP_LABELS[idx], probs[idx].item()
+# Concept tiếng Anh để dò theo 21 lớp VOC (SAM3 nhận noun phrase tiếng Anh).
+SAM3_CONCEPTS = ["person", "bicycle", "car", "motorbike", "aeroplane", "bus", "train", "boat",
+                 "bird", "cat", "dog", "horse", "sheep", "cow", "bottle", "chair", "sofa",
+                 "dining table", "potted plant", "tv monitor"]
+SAM3_THRESHOLD = 0.5  # ngưỡng confidence để giữ lại 1 object
 
 
 @spaces.GPU
-def run_sam_clip(img):
+def run_sam3(img):
     if img is None:
         return None, "Chưa chọn ảnh."
     img = img.convert("RGB")
@@ -91,25 +71,30 @@ def run_sam_clip(img):
     if min(w_, h_) < 32 or max(w_, h_) / min(w_, h_) > 4:
         return None, "Ảnh không hợp lệ: kích thước quá nhỏ hoặc tỉ lệ cạnh quá lệch."
 
-    img_np = np.array(img)
-    masks = sorted(mask_gen.generate(img_np), key=lambda m: m["area"], reverse=True)[:MAX_MASKS]
+    img_inputs = sam3_proc(images=img, return_tensors="pt").to(dev)
+    with torch.no_grad():
+        vision_embeds = sam3_model.get_vision_features(pixel_values=img_inputs.pixel_values)
 
-    overlay = img_np.copy().astype(float)
+    overlay = np.array(img).copy().astype(float)
     rng = np.random.default_rng(0)
     found = []
-    for m in masks:
-        ys, xs = np.where(m["segmentation"])
-        if len(xs) == 0:
-            continue
-        crop = img.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
-        label, conf = classify_crop(crop)
-        if conf < MIN_CONF:
+    for concept in SAM3_CONCEPTS:
+        text_inputs = sam3_proc(text=concept, return_tensors="pt").to(dev)
+        with torch.no_grad():
+            outputs = sam3_model(vision_embeds=vision_embeds, **text_inputs)
+        results = sam3_proc.post_process_instance_segmentation(
+            outputs, threshold=SAM3_THRESHOLD, mask_threshold=0.5,
+            target_sizes=img_inputs.get("original_sizes").tolist(),
+        )[0]
+        if len(results["masks"]) == 0:
             continue
         color = rng.integers(50, 255, 3).astype(float)
-        overlay[m["segmentation"]] = overlay[m["segmentation"]] * 0.4 + color * 0.6
-        found.append(f"{label} ({conf:.0%})")
+        for mask, score in zip(results["masks"], results["scores"]):
+            mask_np = mask.squeeze().cpu().numpy().astype(bool)
+            overlay[mask_np] = overlay[mask_np] * 0.4 + color * 0.6
+            found.append(f"{concept} ({score.item():.0%})")
 
-    info = "**SAM + CLIP nhận diện:** " + (", ".join(found) if found else "không có vùng nào đủ tin cậy")
+    info = "**SAM3 nhận diện:** " + (", ".join(found) if found else "không tìm thấy vật thể nào khớp 21 lớp VOC")
     return overlay.astype(np.uint8), info
 
 
@@ -159,7 +144,7 @@ with gr.Blocks(theme=THEME, title="Semantic Segmentation Demo") as demo:
         """
         # 🧩 Semantic Segmentation — Thesis B3
         So sánh các hướng tiếp cận phân đoạn ngữ nghĩa: **CNN** (DeepLabV3), **Transformer** (SegFormer-B0),
-        và **tách vùng + gán nhãn zero-shot** (SAM + CLIP).
+        và **SAM3** (Meta, 11/2025 — segmentation trực tiếp theo text concept prompt).
         """
     )
 
@@ -176,19 +161,19 @@ with gr.Blocks(theme=THEME, title="Semantic Segmentation Demo") as demo:
                 info1 = gr.Markdown()
         btn1.click(predict, inputs=inp1, outputs=[out1a, out1b, info1])
 
-    with gr.Tab("🟢 SAM + CLIP (zero-shot)"):
+    with gr.Tab("🟣 SAM3 (concept prompt)"):
         gr.Markdown(
-            "SAM tách vùng tự động (không biết tên lớp) → CLIP gán nhãn zero-shot theo 21 lớp VOC cho từng vùng. "
-            "Chậm hơn tab trên vì SAM khá nặng."
+            "SAM3 dò tìm trực tiếp theo 21 concept tiếng Anh (person, bicycle, car...) — "
+            "một model duy nhất vừa tách vùng vừa gán nhãn, không cần ghép thêm classifier."
         )
         with gr.Row():
             with gr.Column(scale=1):
                 inp2 = gr.Image(type="pil", label="📷 Ảnh đầu vào", height=320)
-                btn2 = gr.Button("🚀 Tách vùng + gán nhãn", variant="primary", size="lg")
+                btn2 = gr.Button("🚀 Dò tìm theo concept", variant="primary", size="lg")
             with gr.Column(scale=2):
-                out2a = gr.Image(label="SAM + CLIP overlay")
+                out2a = gr.Image(label="SAM3 overlay")
                 info2 = gr.Markdown()
-        btn2.click(run_sam_clip, inputs=inp2, outputs=[out2a, info2])
+        btn2.click(run_sam3, inputs=inp2, outputs=[out2a, info2])
 
     gr.Markdown("---\n*Đồ án tốt nghiệp — Phân đoạn ngữ nghĩa trong Robotics*")
 
