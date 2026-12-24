@@ -3,6 +3,7 @@
 Đồ án tốt nghiệp (Robotics): phân đoạn ngữ nghĩa (semantic segmentation) ảnh, so sánh ba hướng tiếp cận kiến trúc khác nhau và đánh giá khả năng triển khai trên thiết bị nhúng.
 
 **Demo trực tuyến:** https://huggingface.co/spaces/abcdgcc/semantic-seg-demo
+**Lab report chi tiết (tiếng Anh, có ảnh + GIF demo):** [docs/LAB_REPORT.md](docs/LAB_REPORT.md)
 
 ## Bối cảnh
 
