@@ -9,4 +9,4 @@ app_file: app.py
 pinned: false
 ---
 
-Demo so sánh DeepLabV3 (CNN) và SegFormer-B0 (Transformer) cho bài toán phân đoạn ngữ nghĩa — thesis B3.
+Semantic segmentation demo comparing DeepLabV3 (CNN), SegFormer-B0 (Transformer), and SAM3 (text-prompted concept segmentation) — thesis B3.
