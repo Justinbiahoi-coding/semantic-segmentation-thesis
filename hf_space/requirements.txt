@@ -2,5 +2,6 @@ spaces
 torch
 torchvision
 transformers>=5.12
+segment-anything
 Pillow
 numpy
