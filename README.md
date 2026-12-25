@@ -110,7 +110,7 @@ The bicycle wheel region was correctly identified with **99% confidence**. Sever
 
 ### Full walkthrough (GIF)
 
-![Demo walkthrough](docs/demo-walkthrough.gif)
+<video src="docs/demo-walkthrough.mp4" controls width="700"></video>
 
 > Note: the GIF's final frame intentionally shows a **"ZeroGPU quota exceeded"** error — Hugging Face Spaces' free ZeroGPU tier rate-limits visitors/Spaces after repeated runs in a short time window; it recovers automatically after a cooldown. This is a platform-level quota, not an application bug (verified by calling the same backend endpoint directly via the Gradio API, which succeeded — see the Tab 2 result above).
 
@@ -123,7 +123,7 @@ The bicycle wheel region was correctly identified with **99% confidence**. Sever
 ├── app_gradio.py        # Local CPU-only Gradio demo (DeepLabV3 + SegFormer)
 ├── docs/
 │   ├── LAB_REPORT.md    # Standalone copy of this report
-│   ├── demo-walkthrough.gif
+│   ├── demo-walkthrough.mp4
 │   └── images/          # Screenshots used above
 └── hf_space/            # Source deployed to Hugging Face Spaces (ZeroGPU)
     ├── app.py
