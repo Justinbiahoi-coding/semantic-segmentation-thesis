@@ -265,4 +265,4 @@ with gr.Blocks(theme=THEME, title="Semantic Segmentation Demo") as demo:
     gr.Markdown("---\n*Đồ án tốt nghiệp — Phân đoạn ngữ nghĩa trong Robotics*")
 
 if __name__ == "__main__":
-    demo.launch(show_error=True)  # TODO: debug SAM3, remove before final submission
+    demo.launch()
